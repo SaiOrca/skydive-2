@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Portable Skydive 2.0 launcher (Wayland GNOME / Linux)
+
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/skydive-2"
+BACKEND_DIR="$DATA_HOME/backend"
+OVERLAY_BIN="$HOME/.local/bin/skydive-bin"
+
+for arg in "$@"; do
+  case "$arg" in
+    --check|--help|-h)
+      if [[ -f "$BACKEND_DIR/run_backend.sh" ]]; then
+        exec bash "$BACKEND_DIR/run_backend.sh" "$@"
+      fi
+      echo "[skydive] Backend not found in $BACKEND_DIR" >&2
+      exit 1
+      ;;
+  esac
+done
+
+OVERLAY_ONLY=0
+BACKEND_ARGS=()
+for arg in "$@"; do
+  if [[ "$arg" == "--overlay-only" ]]; then
+    OVERLAY_ONLY=1
+  else
+    BACKEND_ARGS+=("$arg")
+  fi
+done
+
+LOCK_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+exec 8>"$LOCK_DIR/skydive-2-${USER:-user}.lock"
+if ! flock -n 8; then
+  echo "[skydive] Skydive 2.0 is already running."
+  exit 0
+fi
+
+export GDK_BACKEND="${GDK_BACKEND:-x11}"
+export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-0}"
+
+if [[ ! -x "$OVERLAY_BIN" ]]; then
+  echo "[skydive] Overlay binary not found at $OVERLAY_BIN" >&2
+  exit 1
+fi
+
+OVERLAY_PID=""
+BACKEND_PID=""
+
+cleanup() {
+  if [[ -n "$BACKEND_PID" ]] && kill -0 "$BACKEND_PID" 2>/dev/null; then
+    kill -TERM -- "-$BACKEND_PID" 2>/dev/null || kill -TERM "$BACKEND_PID" 2>/dev/null || true
+    wait "$BACKEND_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$OVERLAY_PID" ]] && kill -0 "$OVERLAY_PID" 2>/dev/null; then
+    kill -TERM "$OVERLAY_PID" 2>/dev/null || true
+    wait "$OVERLAY_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+"$OVERLAY_BIN" >/tmp/skydive-overlay.log 2>&1 &
+OVERLAY_PID=$!
+
+for _ in $(seq 1 40); do
+  if ! kill -0 "$OVERLAY_PID" 2>/dev/null; then
+    echo "[skydive] Overlay exited unexpectedly (see /tmp/skydive-overlay.log)" >&2
+    exit 1
+  fi
+  if ss -tln 2>/dev/null | grep -q '127\.0\.0\.1:8765 '; then
+    break
+  fi
+  sleep 0.15
+done
+
+if (( OVERLAY_ONLY == 0 )) && [[ -f "$BACKEND_DIR/run_backend.sh" ]]; then
+  if (( ${#BACKEND_ARGS[@]} > 0 )); then
+    setsid bash "$BACKEND_DIR/run_backend.sh" "${BACKEND_ARGS[@]}" >/tmp/skydive-backend.log 2>&1 &
+  else
+    setsid bash "$BACKEND_DIR/run_backend.sh" >/tmp/skydive-backend.log 2>&1 &
+  fi
+  BACKEND_PID=$!
+fi
+
+wait "$OVERLAY_PID"

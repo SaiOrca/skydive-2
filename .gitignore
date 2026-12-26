@@ -1,0 +1,21 @@
+# Python & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets, auth tokens, and local state (never commit)
+.env
+.env.*
+chatgpt_auth.json
+codex_auth.json
+*.token
+*.db
+*.db-*
+
+# Build / OS artifacts
+*.log
+*.run
+.DS_Store
